@@ -1,0 +1,46 @@
+{
+  "project_info": {
+    "project_number": "706594791667",
+    "project_id": "civiclens-1ec7b",
+    "storage_bucket": "civiclens-1ec7b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:706594791667:android:1e386eeb60518ebca99786",
+        "android_client_info": {
+          "package_name": "com.civiclens.civiclens"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "706594791667-s30iup11g5vdk5aaq0lbpe4615p6ishq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBl2GLDNn2QDHssXPy7WtTzJmUsuSx9tYI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "706594791667-s30iup11g5vdk5aaq0lbpe4615p6ishq.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "706594791667-g607mebaqdk0en36vu5eqn6pm2du05rf.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.civiclens.civiclens"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
