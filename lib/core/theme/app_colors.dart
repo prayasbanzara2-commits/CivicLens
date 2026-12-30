@@ -14,5 +14,6 @@ abstract final class AppColors {
   static const Color textMuted = Color(0xFFA6B4C8);
   static const Color textSubtle = Color(0xFF71839C);
 
+  static const Color success = Color(0xFF10B981);
   static const Color error = Color(0xFFF87171);
 }

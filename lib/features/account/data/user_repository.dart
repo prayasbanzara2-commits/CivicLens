@@ -15,4 +15,24 @@ class UserRepository {
       return AppUser.fromFirestore(snapshot.id, data);
     });
   }
+
+  Stream<List<AppUser>> watchAllUsers() {
+    return _firestore
+        .collection('users')
+        .orderBy('created_at', descending: true)
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs
+              .map((doc) => AppUser.fromFirestore(doc.id, doc.data()))
+              .toList(),
+        );
+  }
+
+  Stream<int> watchPendingReportCount() {
+    return _firestore
+        .collection('hazard_reports')
+        .where('status', isEqualTo: 'pending')
+        .snapshots()
+        .map((snapshot) => snapshot.size);
+  }
 }

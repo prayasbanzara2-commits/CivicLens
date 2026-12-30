@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../account/data/user_repository.dart';
+import '../../admin/presentation/admin_portal_screen.dart';
 import '../../home/presentation/home_shell.dart';
 import '../data/auth_service.dart';
 import '../models/app_user.dart';
@@ -84,7 +85,10 @@ class _ProfileGateState extends State<_ProfileGate> {
           );
         }
 
-        // Admin portal routing is wired up in Feature 5.
+        if (profile.role == UserRole.admin) {
+          return AdminPortalScreen(profile: profile);
+        }
+
         return HomeShell(profile: profile);
       },
     );
