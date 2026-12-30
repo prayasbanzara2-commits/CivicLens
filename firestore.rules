@@ -1,28 +1,33 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
     function isAdmin() {
-      return request.auth != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Admin';
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Admin';
     }
 
     match /users/{userId} {
-      allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
-      allow create: if request.auth != null && request.auth.uid == userId
+      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow create: if signedIn() && request.auth.uid == userId
         && request.resource.data.role == 'User'
-        && request.resource.data.reward_points == 0;
-      allow update: if request.auth != null && request.auth.uid == userId
-        && request.resource.data.role == resource.data.role
-        && request.resource.data.reward_points == resource.data.reward_points;
-      allow delete: if request.auth != null && request.auth.uid == userId;
+        && request.resource.data.reward_points == 0
+        && request.resource.data.account_status == 'active';
+      allow update: if signedIn() && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['full_name']);
+      allow delete: if signedIn() && request.auth.uid == userId;
     }
 
     match /hazard_reports/{reportId} {
-      allow read: if request.auth != null && (resource.data.user_id == request.auth.uid || isAdmin());
-      allow create: if request.auth != null && request.resource.data.user_id == request.auth.uid
+      allow read: if signedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
+      allow create: if signedIn() && request.resource.data.user_id == request.auth.uid
         && request.resource.data.status == 'pending';
       allow update: if isAdmin()
-        || (request.auth != null && resource.data.user_id == request.auth.uid
+        || (signedIn() && resource.data.user_id == request.auth.uid
             && request.resource.data.user_id == null
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['user_id']));
     }
