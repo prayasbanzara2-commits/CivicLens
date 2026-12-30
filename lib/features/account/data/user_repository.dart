@@ -35,4 +35,8 @@ class UserRepository {
         .snapshots()
         .map((snapshot) => snapshot.size);
   }
+
+  Future<void> setRole(String uid, String role) {
+    return _firestore.collection('users').doc(uid).update({'role': role});
+  }
 }

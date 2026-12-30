@@ -53,6 +53,95 @@ class _AdminPortalScreenState extends State<AdminPortalScreen> {
     }
   }
 
+  Future<void> _handleChangeRole(AppUser user) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final promoting = user.role != UserRole.admin;
+    final nextRole = promoting ? UserRole.admin : UserRole.user;
+    final displayName =
+        user.fullName.trim().isEmpty ? user.email : user.fullName.trim();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: AppColors.border),
+        ),
+        title: Text(
+          promoting ? 'Make admin?' : 'Remove admin access?',
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 18,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        content: Text(
+          promoting
+              ? '$displayName will be able to access the Admin Console and manage accounts.'
+              : '$displayName will be changed back to a regular commuter account.',
+          style: const TextStyle(
+            color: AppColors.textMuted,
+            fontSize: 13,
+            height: 1.4,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor:
+                  promoting ? AppColors.primary : AppColors.surfaceRaised,
+              foregroundColor:
+                  promoting ? AppColors.onPrimary : AppColors.textPrimary,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: Text(
+              promoting ? 'Make admin' : 'Remove admin',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    try {
+      await _userRepository.setRole(user.uid, nextRole);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            promoting
+                ? '$displayName is now an admin.'
+                : '$displayName is now a commuter.',
+          ),
+        ),
+      );
+    } catch (_) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            "Couldn't update the user role. Please try again.",
+            style: TextStyle(color: AppColors.error, fontSize: 13),
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -140,7 +229,11 @@ class _AdminPortalScreenState extends State<AdminPortalScreen> {
                         ],
                       ),
                       const SizedBox(height: 12),
-                      _UsersTableCard(snapshot: usersSnapshot),
+                      _UsersTableCard(
+                        snapshot: usersSnapshot,
+                        currentUid: widget.profile.uid,
+                        onChangeRole: _handleChangeRole,
+                      ),
                       if (usersSnapshot.hasData) ...[
                         const SizedBox(height: 10),
                         Text(
@@ -360,9 +453,15 @@ class _VerifyReportsSection extends StatelessWidget {
 }
 
 class _UsersTableCard extends StatelessWidget {
-  const _UsersTableCard({required this.snapshot});
+  const _UsersTableCard({
+    required this.snapshot,
+    required this.currentUid,
+    required this.onChangeRole,
+  });
 
   final AsyncSnapshot<List<AppUser>> snapshot;
+  final String currentUid;
+  final ValueChanged<AppUser> onChangeRole;
 
   @override
   Widget build(BuildContext context) {
@@ -440,7 +539,12 @@ class _UsersTableCard extends StatelessWidget {
               ),
             )
           else
-            for (final user in snapshot.data!) _UserTableRow(user: user),
+            for (final user in snapshot.data!)
+              _UserTableRow(
+                user: user,
+                isSelf: user.uid == currentUid,
+                onChangeRole: () => onChangeRole(user),
+              ),
         ],
       ),
     );
@@ -448,9 +552,15 @@ class _UsersTableCard extends StatelessWidget {
 }
 
 class _UserTableRow extends StatelessWidget {
-  const _UserTableRow({required this.user});
+  const _UserTableRow({
+    required this.user,
+    required this.isSelf,
+    required this.onChangeRole,
+  });
 
   final AppUser user;
+  final bool isSelf;
+  final VoidCallback onChangeRole;
 
   @override
   Widget build(BuildContext context) {
@@ -526,31 +636,56 @@ class _UserTableRow extends StatelessWidget {
           ),
           SizedBox(
             width: 96,
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: isAdmin
-                      ? AppColors.primarySoft
-                      : AppColors.surfaceRaised,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: isAdmin ? AppColors.primary : AppColors.border,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isAdmin
+                        ? AppColors.primarySoft
+                        : AppColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: isAdmin ? AppColors.primary : AppColors.border,
+                    ),
+                  ),
+                  child: Text(
+                    user.role,
+                    style: TextStyle(
+                      color: isAdmin ? AppColors.primary : AppColors.textMuted,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-                child: Text(
-                  user.role,
-                  style: TextStyle(
-                    color: isAdmin ? AppColors.primary : AppColors.textMuted,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
+                if (!isSelf) ...[
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: onChangeRole,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor:
+                          isAdmin ? AppColors.error : AppColors.primary,
+                    ),
+                    child: Text(
+                      isAdmin ? 'Remove admin' : 'Make admin',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                ],
+              ],
             ),
           ),
         ],
