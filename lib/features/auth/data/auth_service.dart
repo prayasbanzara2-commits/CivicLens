@@ -126,6 +126,23 @@ class AuthService {
     }
   }
 
+  Future<void> updateFullName(String fullName) async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const AuthFailure("You're not signed in.");
+    }
+    final cleanName = fullName.trim();
+    try {
+      await _firestore
+          .collection('users')
+          .doc(user.uid)
+          .update({'full_name': cleanName});
+      await user.updateDisplayName(cleanName);
+    } on FirebaseException {
+      throw const AuthFailure("Couldn't update your name. Please try again.");
+    }
+  }
+
   // TODO: wire up google_sign_in once the provider is enabled in Firebase.
   Future<void> signInWithGoogle() async {
     throw const AuthFailure('Google sign-in is coming soon.');
