@@ -4,6 +4,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/validators.dart';
 import '../data/auth_service.dart';
 import '../models/app_user.dart';
+import 'forgot_password_screen.dart';
 import 'widgets/auth_text_field.dart';
 
 enum _AuthMode { login, register }
@@ -212,10 +213,16 @@ class _AuthScreenState extends State<AuthScreen> {
                                 child: GestureDetector(
                                   onTap: _isLoading
                                       ? null
-                                      : () => _showMessage(
-                                            ScaffoldMessenger.of(context),
-                                            'Password reset is coming in the next update.',
-                                          ),
+                                      : () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  ForgotPasswordScreen(
+                                                authService: widget.authService,
+                                              ),
+                                            ),
+                                          );
+                                        },
                                   child: const Text(
                                     'Forgot password?',
                                     style: TextStyle(

@@ -114,12 +114,37 @@ class AuthService {
     return profile;
   }
 
+  Future<void> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email.trim());
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'user-not-found') {
+        // Don't reveal whether an email is registered.
+        return;
+      }
+      throw AuthFailure(_mapResetError(e.code));
+    }
+  }
+
   // TODO: wire up google_sign_in once the provider is enabled in Firebase.
   Future<void> signInWithGoogle() async {
     throw const AuthFailure('Google sign-in is coming soon.');
   }
 
   Future<void> signOut() => _auth.signOut();
+
+  String _mapResetError(String code) {
+    switch (code) {
+      case 'invalid-email':
+        return "That email address doesn't look right.";
+      case 'network-request-failed':
+        return 'No internet connection. Check your network and try again.';
+      case 'too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      default:
+        return "Couldn't send the reset email. Please try again.";
+    }
+  }
 
   String _mapLoginError(String code) {
     switch (code) {
