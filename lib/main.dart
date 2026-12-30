@@ -2,7 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
 import 'core/theme/app_theme.dart';
-import 'features/auth/presentation/auth_screen.dart';
+import 'features/auth/presentation/auth_gate.dart';
 import 'firebase_options.dart';
 
 Future<void> main() async {
@@ -22,7 +22,7 @@ class CivicLensApp extends StatelessWidget {
       title: 'CivicLens',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark,
-      home: const AuthScreen(),
+      home: const AuthGate(),
     );
   }
 }

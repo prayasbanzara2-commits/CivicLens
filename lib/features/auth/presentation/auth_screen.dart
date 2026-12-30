@@ -48,8 +48,11 @@ class _AuthScreenState extends State<AuthScreen> {
     });
   }
 
-  void _showMessage(String message, {bool isError = false}) {
-    final messenger = ScaffoldMessenger.of(context);
+  void _showMessage(
+    ScaffoldMessengerState messenger,
+    String message, {
+    bool isError = false,
+  }) {
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
       SnackBar(
@@ -66,39 +69,33 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _handleSubmit() async {
     FocusScope.of(context).unfocus();
-
-    if (_mode == _AuthMode.login) {
-      // TODO(feature-2): wire up Firebase email/password login and routing.
-      _showMessage('Login will be available in the next update.');
-      return;
-    }
-
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
+    // Capture before awaiting because AuthGate may swap this screen out.
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _isLoading = true);
-    try {
-      await _authService.registerWithEmail(
-        fullName: _nameController.text,
-        email: _emailController.text,
-        password: _passwordController.text,
-      );
-      if (!mounted) return;
 
-      _passwordController.clear();
-      _confirmPasswordController.clear();
-      _nameController.clear();
-      _formKey.currentState?.reset();
-      setState(() => _mode = _AuthMode.login);
-      _showMessage('Account created successfully. Please log in.');
+    try {
+      if (_mode == _AuthMode.login) {
+        await _authService.signInWithEmail(
+          email: _emailController.text,
+          password: _passwordController.text,
+          expectedRole: _selectedRole,
+        );
+      } else {
+        await _authService.registerWithEmail(
+          fullName: _nameController.text,
+          email: _emailController.text,
+          password: _passwordController.text,
+        );
+      }
     } on AuthFailure catch (e) {
-      if (!mounted) return;
-      _showMessage(e.message, isError: true);
+      _showMessage(messenger, e.message, isError: true);
     } catch (_) {
-      if (!mounted) return;
-      _showMessage(
-        "Couldn't create your account. Please try again.",
-        isError: true,
-      );
+      final fallback = _mode == _AuthMode.login
+          ? "Couldn't log you in. Please try again."
+          : "Couldn't create your account. Please try again.";
+      _showMessage(messenger, fallback, isError: true);
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -108,11 +105,11 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _handleGoogleSignIn() async {
     if (_isLoading) return;
+    final messenger = ScaffoldMessenger.of(context);
     try {
       await _authService.signInWithGoogle();
     } on AuthFailure catch (e) {
-      if (!mounted) return;
-      _showMessage(e.message);
+      _showMessage(messenger, e.message);
     }
   }
 
@@ -202,7 +199,9 @@ class _AuthScreenState extends State<AuthScreen> {
                                     : AutofillHints.newPassword,
                               ],
                               enabled: !_isLoading,
-                              validator: isLogin ? null : Validators.password,
+                              validator: isLogin
+                                  ? Validators.loginPassword
+                                  : Validators.password,
                               onFieldSubmitted:
                                   isLogin ? (_) => _handleSubmit() : null,
                             ),
@@ -213,9 +212,9 @@ class _AuthScreenState extends State<AuthScreen> {
                                 child: GestureDetector(
                                   onTap: _isLoading
                                       ? null
-                                      // TODO(feature-2): link to password reset in Feature 3.
                                       : () => _showMessage(
-                                            'Login will be available in the next update.',
+                                            ScaffoldMessenger.of(context),
+                                            'Password reset is coming in the next update.',
                                           ),
                                   child: const Text(
                                     'Forgot password?',

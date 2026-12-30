@@ -63,9 +63,55 @@ class AuthService {
       }
       throw const AuthFailure("Couldn't create your account. Please try again.");
     }
+  }
 
-    // Session handling and routing to the scanner screen come in Feature 2.
-    await _auth.signOut();
+  Future<AppUser> signInWithEmail({
+    required String email,
+    required String password,
+    required String expectedRole,
+  }) async {
+    UserCredential credential;
+    try {
+      credential = await _auth.signInWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw AuthFailure(_mapLoginError(e.code));
+    }
+
+    final user = credential.user;
+    if (user == null) {
+      throw const AuthFailure("Couldn't log you in. Please try again.");
+    }
+
+    AppUser profile;
+    try {
+      final doc = await _firestore.collection('users').doc(user.uid).get();
+      final data = doc.data();
+      if (!doc.exists || data == null) {
+        await _auth.signOut();
+        throw const AuthFailure("We couldn't find your account profile.");
+      }
+      profile = AppUser.fromFirestore(user.uid, data);
+    } on AuthFailure {
+      rethrow;
+    } on FirebaseException {
+      await _auth.signOut();
+      throw const AuthFailure("Couldn't log you in. Please try again.");
+    }
+
+    if (profile.accountStatus == 'blocked') {
+      await _auth.signOut();
+      throw const AuthFailure('This account has been blocked.');
+    }
+
+    if (expectedRole == UserRole.admin && profile.role != UserRole.admin) {
+      await _auth.signOut();
+      throw const AuthFailure("This account doesn't have admin access.");
+    }
+
+    return profile;
   }
 
   // TODO: wire up google_sign_in once the provider is enabled in Firebase.
@@ -74,6 +120,24 @@ class AuthService {
   }
 
   Future<void> signOut() => _auth.signOut();
+
+  String _mapLoginError(String code) {
+    switch (code) {
+      case 'invalid-credential':
+      case 'wrong-password':
+      case 'user-not-found':
+      case 'invalid-email':
+        return 'Incorrect email or password.';
+      case 'user-disabled':
+        return 'This account has been disabled.';
+      case 'network-request-failed':
+        return 'No internet connection. Check your network and try again.';
+      case 'too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      default:
+        return "Couldn't log you in. Please try again.";
+    }
+  }
 
   String _mapSignUpError(String code) {
     switch (code) {

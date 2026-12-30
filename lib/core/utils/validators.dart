@@ -28,6 +28,13 @@ abstract final class Validators {
     return null;
   }
 
+  static String? loginPassword(String? value) {
+    if ((value ?? '').isEmpty) {
+      return 'Enter your password';
+    }
+    return null;
+  }
+
   static String? password(String? value) {
     final text = value ?? '';
     if (text.isEmpty) {
