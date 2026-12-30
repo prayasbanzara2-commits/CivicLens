@@ -1,4 +1,4 @@
-package com.example.civiclens
+package com.civiclens.civiclens
 
 import io.flutter.embedding.android.FlutterActivity
 

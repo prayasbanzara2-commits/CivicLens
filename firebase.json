@@ -1,0 +1,24 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "civiclens-1ec7b",
+          "appId": "1:706594791667:android:1e386eeb60518ebca99786",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "civiclens-1ec7b",
+          "configurations": {
+            "android": "1:706594791667:android:1e386eeb60518ebca99786"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}
