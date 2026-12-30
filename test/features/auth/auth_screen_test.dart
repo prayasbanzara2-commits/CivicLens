@@ -37,6 +37,19 @@ void main() {
     expect(find.text('Forgot password?'), findsNothing);
   });
 
+  testWidgets('submitting empty login form shows validation errors',
+      (tester) async {
+    await tester.pumpWidget(_wrapScreen());
+
+    final submitButton = find.byKey(const Key('submit-button'));
+    await tester.ensureVisible(submitButton);
+    await tester.tap(submitButton);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Enter your email'), findsOneWidget);
+    expect(find.text('Enter your password'), findsOneWidget);
+  });
+
   testWidgets('submitting empty registration form shows validation errors',
       (tester) async {
     await tester.pumpWidget(_wrapScreen());

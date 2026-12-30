@@ -37,6 +37,18 @@ void main() {
     });
   });
 
+  group('Validators.loginPassword', () {
+    test('rejects empty password', () {
+      expect(Validators.loginPassword(null), 'Enter your password');
+      expect(Validators.loginPassword(''), 'Enter your password');
+    });
+
+    test('accepts any non-empty password without strength checks', () {
+      expect(Validators.loginPassword('1234'), isNull);
+      expect(Validators.loginPassword('legacy'), isNull);
+    });
+  });
+
   group('Validators.password', () {
     test('rejects empty password', () {
       expect(Validators.password(''), isNotNull);
