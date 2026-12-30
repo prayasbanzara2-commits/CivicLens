@@ -53,7 +53,7 @@ class _AccountScreenState extends State<AccountScreen> {
       context: context,
       builder: (_) => _EditNameDialog(
         initialName: widget.profile.fullName,
-        authService: _authService,
+        authService: widget.authService,
       ),
     );
     if (updated == true) {
@@ -61,6 +61,22 @@ class _AccountScreenState extends State<AccountScreen> {
       messenger.showSnackBar(
         const SnackBar(
           content: Text('Full name updated.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openDeleteAccountDialog() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final deleted = await showDialog<bool>(
+      context: context,
+      builder: (_) => _DeleteAccountDialog(authService: widget.authService),
+    );
+    if (deleted == true) {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Your account has been deleted.'),
         ),
       );
     }
@@ -149,6 +165,33 @@ class _AccountScreenState extends State<AccountScreen> {
                         : const Icon(Icons.logout, size: 18),
                     label: const Text(
                       'Log out',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    key: const Key('delete-account-button'),
+                    onPressed: _isSigningOut ? null : _openDeleteAccountDialog,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: AppColors.surface,
+                      foregroundColor: AppColors.error,
+                      side: BorderSide(
+                        color: AppColors.error.withValues(alpha: 0.6),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text(
+                      'Delete account',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
@@ -261,17 +304,18 @@ class _ProfileCard extends StatelessWidget {
 class _EditNameDialog extends StatefulWidget {
   const _EditNameDialog({
     required this.initialName,
-    required this.authService,
+    this.authService,
   });
 
   final String initialName;
-  final AuthService authService;
+  final AuthService? authService;
 
   @override
   State<_EditNameDialog> createState() => _EditNameDialogState();
 }
 
 class _EditNameDialogState extends State<_EditNameDialog> {
+  late final AuthService _authService = widget.authService ?? AuthService();
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController =
       TextEditingController(text: widget.initialName);
@@ -292,7 +336,7 @@ class _EditNameDialogState extends State<_EditNameDialog> {
     });
 
     try {
-      await widget.authService.updateFullName(_nameController.text);
+      await _authService.updateFullName(_nameController.text);
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } on AuthFailure catch (e) {
@@ -380,6 +424,153 @@ class _EditNameDialogState extends State<_EditNameDialog> {
                 )
               : const Text(
                   'Save',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog({this.authService});
+
+  final AuthService? authService;
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  late final AuthService _authService = widget.authService ?? AuthService();
+  final _formKey = GlobalKey<FormState>();
+  final _passwordController = TextEditingController();
+  bool _isDeleting = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleDelete() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    setState(() {
+      _isDeleting = true;
+      _error = null;
+    });
+
+    try {
+      await _authService.deleteAccount(
+        password: _passwordController.text,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } on AuthFailure catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _error = "Couldn't delete your account. Please try again.",
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isDeleting = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border),
+      ),
+      title: const Text(
+        'Delete account?',
+        style: TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Deleting your account is permanent and cannot be undone:\n'
+                '• Your profile and reward points will be deleted.\n'
+                '• Your past reports stay on record without personal identifiers.',
+                style: TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+              const SizedBox(height: 16),
+              AuthTextField(
+                key: const Key('delete-password-field'),
+                label: 'Confirm password',
+                controller: _passwordController,
+                hint: '••••••••••••',
+                icon: Icons.lock_outline,
+                isPassword: true,
+                textInputAction: TextInputAction.done,
+                autofillHints: const [AutofillHints.password],
+                enabled: !_isDeleting,
+                validator: Validators.loginPassword,
+                onFieldSubmitted: (_) => _handleDelete(),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: const TextStyle(color: AppColors.error, fontSize: 12),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed:
+              _isDeleting ? null : () => Navigator.of(context).pop(false),
+          child: const Text(
+            'Cancel',
+            style: TextStyle(color: AppColors.textMuted),
+          ),
+        ),
+        ElevatedButton(
+          key: const Key('confirm-delete-button'),
+          onPressed: _isDeleting ? null : _handleDelete,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.error,
+            foregroundColor: AppColors.onPrimary,
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+          child: _isDeleting
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.onPrimary,
+                  ),
+                )
+              : const Text(
+                  'Delete account',
                   style: TextStyle(fontWeight: FontWeight.w700),
                 ),
         ),

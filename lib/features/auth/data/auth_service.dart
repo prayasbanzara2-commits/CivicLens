@@ -143,12 +143,75 @@ class AuthService {
     }
   }
 
+  Future<void> deleteAccount({required String password}) async {
+    final user = _auth.currentUser;
+    final email = user?.email;
+    if (user == null || email == null) {
+      throw const AuthFailure("You're not signed in.");
+    }
+
+    try {
+      final credential = EmailAuthProvider.credential(
+        email: email,
+        password: password,
+      );
+      await user.reauthenticateWithCredential(credential);
+    } on FirebaseAuthException catch (e) {
+      throw AuthFailure(_mapDeleteError(e.code));
+    }
+
+    try {
+      final reports = await _firestore
+          .collection('hazard_reports')
+          .where('user_id', isEqualTo: user.uid)
+          .get();
+
+      const maxBatchOps = 400;
+      var batch = _firestore.batch();
+      var opCount = 0;
+
+      for (final doc in reports.docs) {
+        batch.update(doc.reference, {'user_id': null});
+        opCount++;
+        if (opCount == maxBatchOps) {
+          await batch.commit();
+          batch = _firestore.batch();
+          opCount = 0;
+        }
+      }
+
+      batch.delete(_firestore.collection('users').doc(user.uid));
+      await batch.commit();
+      await user.delete();
+    } on FirebaseAuthException catch (e) {
+      throw AuthFailure(_mapDeleteError(e.code));
+    } on FirebaseException {
+      throw const AuthFailure("Couldn't delete your account. Please try again.");
+    }
+  }
+
   // TODO: wire up google_sign_in once the provider is enabled in Firebase.
   Future<void> signInWithGoogle() async {
     throw const AuthFailure('Google sign-in is coming soon.');
   }
 
   Future<void> signOut() => _auth.signOut();
+
+  String _mapDeleteError(String code) {
+    switch (code) {
+      case 'invalid-credential':
+      case 'wrong-password':
+        return 'Incorrect password.';
+      case 'requires-recent-login':
+        return 'Please log in again and retry.';
+      case 'network-request-failed':
+        return 'No internet connection. Check your network and try again.';
+      case 'too-many-requests':
+        return 'Too many attempts. Please wait a moment and try again.';
+      default:
+        return "Couldn't delete your account. Please try again.";
+    }
+  }
 
   String _mapResetError(String code) {
     switch (code) {
