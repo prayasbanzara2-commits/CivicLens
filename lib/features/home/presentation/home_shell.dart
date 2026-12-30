@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
+import '../../account/presentation/account_screen.dart';
 import '../../auth/models/app_user.dart';
 import 'scanner_home_screen.dart';
 import 'widgets/coming_soon_view.dart';
@@ -31,11 +32,7 @@ class _HomeShellState extends State<HomeShell> {
         title: 'Rewards',
         subtitle: 'Redeem your civic points for data packs and servicing perks soon.',
       ),
-      const ComingSoonView(
-        icon: Icons.person_outline,
-        title: 'Account',
-        subtitle: 'Profile settings and sign out are on the way.',
-      ),
+      AccountScreen(profile: widget.profile),
     ];
 
     return Scaffold(
