@@ -218,6 +218,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                             MaterialPageRoute<void>(
                                               builder: (_) =>
                                                   ForgotPasswordScreen(
+                                                initialEmail:
+                                                    _emailController.text,
                                                 authService: widget.authService,
                                               ),
                                             ),
