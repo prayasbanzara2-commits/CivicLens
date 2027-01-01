@@ -127,7 +127,7 @@ class DeviceCameraSessionFactory implements CameraSessionFactory {
     }
 
     return _DeviceCameraSessionHandle(
-      controller: controller,
+      controller,
       sourceId: sourceId,
       sourceName: sourceName,
     );
@@ -135,11 +135,11 @@ class DeviceCameraSessionFactory implements CameraSessionFactory {
 }
 
 class _DeviceCameraSessionHandle implements CameraSessionHandle {
-  _DeviceCameraSessionHandle({
-    required CameraController controller,
+  _DeviceCameraSessionHandle(
+    this._controller, {
     required this.sourceId,
     required this.sourceName,
-  }) : _controller = controller {
+  }) {
     _controller.addListener(_handleControllerUpdate);
   }
 
