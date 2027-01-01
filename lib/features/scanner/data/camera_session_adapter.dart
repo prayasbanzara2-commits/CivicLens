@@ -4,6 +4,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 
 import '../models/hazard_models.dart';
+import '../models/video_source.dart';
 
 class CameraSessionException implements Exception {
   const CameraSessionException(this.message);
@@ -23,6 +24,10 @@ abstract class CameraSessionHandle {
 
   bool get isDisposed;
 
+  /// Emits when an active camera feed drops unexpectedly (for example, when an
+  /// external USB/OTG camera is unplugged mid-scan).
+  Stream<String> get onUnexpectedDisconnect;
+
   Widget buildPreview();
 
   Future<void> startFrameStream(void Function(RawFrameSample frame) onFrame);
@@ -33,12 +38,27 @@ abstract class CameraSessionHandle {
 }
 
 abstract class CameraSessionFactory {
-  Future<CameraSessionHandle> openPhoneCamera();
+  Future<CameraSessionHandle> openSource(VideoSource source);
+
+  Future<CameraSessionHandle> openPhoneCamera() =>
+      openSource(VideoSource.defaultPhone);
 }
 
 class DeviceCameraSessionFactory implements CameraSessionFactory {
   @override
-  Future<CameraSessionHandle> openPhoneCamera() async {
+  Future<CameraSessionHandle> openPhoneCamera() =>
+      openSource(VideoSource.defaultPhone);
+
+  @override
+  Future<CameraSessionHandle> openSource(VideoSource source) async {
+    if (source.cameraDescription != null) {
+      return openCameraDescription(
+        source.cameraDescription!,
+        sourceId: source.id,
+        sourceName: source.name,
+      );
+    }
+
     final cameras = await availableCameras();
     if (cameras.isEmpty) {
       throw const CameraSessionException(
@@ -46,17 +66,30 @@ class DeviceCameraSessionFactory implements CameraSessionFactory {
       );
     }
 
-    final preferred = cameras.firstWhere(
-      (camera) => camera.lensDirection == CameraLensDirection.back,
-      orElse: () => cameras.first,
-    );
+    CameraDescription? resolved;
+    if (source.isExternal) {
+      for (final cam in cameras) {
+        if (cam.lensDirection == CameraLensDirection.external) {
+          resolved = cam;
+          break;
+        }
+      }
+      if (resolved == null) {
+        throw CameraSessionException(
+          '${source.name} is connected over USB, but Android has not exposed a UVC video stream for it yet. Reconnect the cable or check OTG permissions.',
+        );
+      }
+    } else {
+      resolved = cameras.firstWhere(
+        (camera) => camera.lensDirection == CameraLensDirection.back,
+        orElse: () => cameras.first,
+      );
+    }
 
     return openCameraDescription(
-      preferred,
-      sourceId: 'phone-${preferred.name}',
-      sourceName: preferred.lensDirection == CameraLensDirection.front
-          ? 'Phone Front Camera'
-          : 'Phone Camera',
+      resolved,
+      sourceId: source.id,
+      sourceName: source.name,
     );
   }
 
@@ -106,9 +139,13 @@ class _DeviceCameraSessionHandle implements CameraSessionHandle {
     required CameraController controller,
     required this.sourceId,
     required this.sourceName,
-  }) : _controller = controller;
+  }) : _controller = controller {
+    _controller.addListener(_handleControllerUpdate);
+  }
 
   final CameraController _controller;
+  final StreamController<String> _disconnectController =
+      StreamController<String>.broadcast();
 
   @override
   final String sourceId;
@@ -125,6 +162,17 @@ class _DeviceCameraSessionHandle implements CameraSessionHandle {
 
   @override
   bool get isDisposed => _isDisposed;
+
+  @override
+  Stream<String> get onUnexpectedDisconnect => _disconnectController.stream;
+
+  void _handleControllerUpdate() {
+    if (_isDisposed) return;
+    final error = _controller.value.errorDescription;
+    if (error != null && error.isNotEmpty && !_disconnectController.isClosed) {
+      _disconnectController.add(error);
+    }
+  }
 
   @override
   Widget buildPreview() {
@@ -156,7 +204,6 @@ class _DeviceCameraSessionHandle implements CameraSessionHandle {
       }
 
       final now = DateTime.now();
-      // Cap frame delivery to ~12-18 FPS to keep UI smooth and battery low.
       if (now.difference(_lastSentAt).inMilliseconds < 65) {
         return;
       }
@@ -200,8 +247,10 @@ class _DeviceCameraSessionHandle implements CameraSessionHandle {
     if (_isDisposed) {
       return;
     }
+    _controller.removeListener(_handleControllerUpdate);
     await stopFrameStream();
     _isDisposed = true;
+    await _disconnectController.close();
     await _controller.dispose();
   }
 }

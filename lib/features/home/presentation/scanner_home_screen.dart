@@ -8,7 +8,9 @@ import '../../scanner/data/camera_session_adapter.dart';
 import '../../scanner/data/hazard_detector.dart';
 import '../../scanner/data/location_telemetry_service.dart';
 import '../../scanner/data/scanner_permission_service.dart';
+import '../../scanner/data/usb_camera_service.dart';
 import '../../scanner/models/hazard_models.dart';
+import '../../scanner/models/video_source.dart';
 import '../../scanner/presentation/permission_explanation_screen.dart';
 import '../../scanner/presentation/widgets/detection_overlay.dart';
 
@@ -26,6 +28,7 @@ class ScannerHomeScreen extends StatefulWidget {
     this.cameraFactory,
     this.locationService,
     this.detector,
+    this.videoSourceService,
   });
 
   final AppUser profile;
@@ -33,6 +36,7 @@ class ScannerHomeScreen extends StatefulWidget {
   final CameraSessionFactory? cameraFactory;
   final LocationTelemetryService? locationService;
   final OnDeviceHazardDetector? detector;
+  final VideoSourceService? videoSourceService;
 
   @override
   State<ScannerHomeScreen> createState() => _ScannerHomeScreenState();
@@ -48,10 +52,17 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       widget.locationService ?? DeviceLocationTelemetryService();
   late final OnDeviceHazardDetector _detector =
       widget.detector ?? EdgeHazardDetector();
+  late final VideoSourceService _videoSourceService =
+      widget.videoSourceService ?? DeviceVideoSourceService();
 
   ScannerPermissionSnapshot _permissions =
       const ScannerPermissionSnapshot.initial();
   bool _isCheckingPermissions = true;
+
+  List<VideoSource> _videoSources = const [VideoSource.defaultPhone];
+  VideoSource _selectedSource = VideoSource.defaultPhone;
+  StreamSubscription<VideoSourceEvent>? _sourceSub;
+  StreamSubscription<String>? _cameraDisconnectSub;
 
   _ScanState _scanState = _ScanState.idle;
   CameraSessionHandle? _cameraSession;
@@ -70,11 +81,13 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _checkPermissions();
+    _initVideoSources();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _sourceSub?.cancel();
     _releaseScanResources();
     _detector.dispose();
     super.dispose();
@@ -84,12 +97,110 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkPermissions();
+      _refreshVideoSources();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       if (_scanState != _ScanState.idle) {
         _stopScanning();
       }
     }
+  }
+
+  Future<void> _initVideoSources() async {
+    await _refreshVideoSources();
+    _sourceSub?.cancel();
+    _sourceSub = _videoSourceService.watchSourceChanges().listen(
+      _handleVideoSourceEvent,
+    );
+  }
+
+  Future<void> _refreshVideoSources() async {
+    final sources = await _videoSourceService.listSources();
+    if (!mounted) return;
+    final available =
+        sources.isNotEmpty ? sources : const [VideoSource.defaultPhone];
+    final stillPresent = available.any((s) => s.id == _selectedSource.id);
+    setState(() {
+      _videoSources = available;
+      if (!stillPresent) {
+        _selectedSource = available.first;
+      }
+    });
+  }
+
+  Future<void> _handleVideoSourceEvent(VideoSourceEvent event) async {
+    if (!mounted) return;
+
+    final updatedSources = event.sources.isNotEmpty
+        ? event.sources
+        : const [VideoSource.defaultPhone];
+    final disconnected = event.disconnectedSource;
+    final connected = event.connectedSource;
+
+    final activeSourceDisconnected = disconnected != null &&
+        (_selectedSource.id == disconnected.id ||
+            (_selectedSource.isExternal &&
+                !updatedSources.any((s) => s.id == _selectedSource.id)));
+
+    if (activeSourceDisconnected && _scanState != _ScanState.idle) {
+      await _handleExternalDisconnect(disconnected.name);
+      if (!mounted) return;
+      setState(() {
+        _videoSources = updatedSources;
+        _selectedSource = updatedSources.first;
+      });
+      return;
+    }
+
+    setState(() {
+      _videoSources = updatedSources;
+      if (!updatedSources.any((s) => s.id == _selectedSource.id)) {
+        _selectedSource = updatedSources.first;
+      }
+    });
+
+    if (connected != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('USB/OTG camera connected: ${connected.name}'),
+          ),
+        );
+    } else if (disconnected != null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'External camera (${disconnected.name}) disconnected. Switched back to phone camera.',
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _handleExternalDisconnect(String cameraName) async {
+    await _releaseScanResources();
+    if (!mounted) return;
+
+    final notice =
+        'External USB camera ($cameraName) was unplugged. Scanning stopped safely.';
+    setState(() {
+      _scanState = _ScanState.idle;
+      _activeDetections = const [];
+      _currentFps = 0;
+      _elapsed = Duration.zero;
+      _statusMessage = notice;
+    });
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(notice),
+        ),
+      );
   }
 
   Future<void> _checkPermissions() async {
@@ -158,7 +269,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
     try {
       await _detector.initialize();
-      final session = await _cameraFactory.openPhoneCamera();
+      final session = await _cameraFactory.openSource(_selectedSource);
 
       if (!mounted) {
         await session.dispose();
@@ -166,6 +277,12 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       }
 
       _cameraSession = session;
+      _cameraDisconnectSub?.cancel();
+      _cameraDisconnectSub = session.onUnexpectedDisconnect.listen((_) {
+        if (!mounted || _scanState == _ScanState.idle) return;
+        _handleExternalDisconnect(session.sourceName);
+      });
+
       _startTelemetry();
 
       await session.startFrameStream(_handleCameraFrame);
@@ -253,6 +370,9 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     _elapsedTimer?.cancel();
     _elapsedTimer = null;
 
+    await _cameraDisconnectSub?.cancel();
+    _cameraDisconnectSub = null;
+
     await _telemetrySub?.cancel();
     _telemetrySub = null;
 
@@ -282,6 +402,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   Widget _buildLiveScannerView() {
     final telemetry = _telemetry;
     final fpsLabel = _currentFps.round().clamp(1, 60);
+    final isExternal = _selectedSource.isExternal;
 
     return Stack(
       fit: StackFit.expand,
@@ -293,7 +414,6 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
         Positioned.fill(
           child: DetectionOverlay(detections: _activeDetections),
         ),
-        // Subtle top and bottom scrims so HUD text stays legible over bright roads.
         Positioned(
           top: 0,
           left: 0,
@@ -366,10 +486,24 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _HudChip(
-                      icon: Icons.videocam_outlined,
-                      label: 'REC ${_formatDuration(_elapsed)}',
-                      accent: AppColors.textPrimary,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _HudChip(
+                          icon: Icons.videocam_outlined,
+                          label: 'REC ${_formatDuration(_elapsed)}',
+                          accent: AppColors.textPrimary,
+                        ),
+                        if (isExternal) ...[
+                          const SizedBox(width: 8),
+                          _HudChip(
+                            key: const Key('external-usb-hud-badge'),
+                            icon: Icons.usb_rounded,
+                            label: 'USB/OTG',
+                            accent: AppColors.primary,
+                          ),
+                        ],
+                      ],
                     ),
                     _HudChip(
                       icon: Icons.my_location_rounded,
@@ -383,6 +517,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                 const Spacer(),
                 _LiveControlCard(
                   telemetry: telemetry,
+                  activeSourceName: _selectedSource.name,
                   onStopPressed: _stopScanning,
                 ),
               ],
@@ -395,6 +530,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
 
   Widget _buildIdleView() {
     final isStarting = _scanState == _ScanState.starting;
+    final hasExternalCamera = _videoSources.any((s) => s.isExternal);
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -430,9 +566,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                       ),
                     ),
                     child: Icon(
-                      _permissions.allGranted
-                          ? Icons.videocam_rounded
-                          : Icons.lock_outline_rounded,
+                      _selectedSource.isExternal
+                          ? Icons.usb_rounded
+                          : _permissions.allGranted
+                              ? Icons.videocam_rounded
+                              : Icons.lock_outline_rounded,
                       color: _permissions.allGranted
                           ? AppColors.success
                           : AppColors.primary,
@@ -454,7 +592,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   const SizedBox(height: 8),
                   Text(
                     _permissions.allGranted
-                        ? 'Mount your phone facing the road and tap Start Scan to detect hazards hands-free.'
+                        ? 'Mount your phone or connect an external USB/OTG camera, then tap Start Scan.'
                         : 'CivicLens needs both Camera and GPS location access before live scanning can begin.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
@@ -483,9 +621,23 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                       ),
                     ],
                   ),
+                  const SizedBox(height: 16),
+                  _VideoSourceSelectorCard(
+                    sources: _videoSources,
+                    selected: _selectedSource,
+                    hasExternalCamera: hasExternalCamera,
+                    onSelected: (source) {
+                      setState(() {
+                        _selectedSource = source;
+                        _statusMessage = null;
+                      });
+                    },
+                    onRefresh: _refreshVideoSources,
+                  ),
                   if (_statusMessage != null) ...[
                     const SizedBox(height: 14),
                     Container(
+                      key: const Key('scanner-status-banner'),
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
@@ -495,13 +647,26 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                           color: AppColors.error.withValues(alpha: 0.5),
                         ),
                       ),
-                      child: Text(
-                        _statusMessage!,
-                        style: const TextStyle(
-                          color: AppColors.error,
-                          fontSize: 12,
-                          height: 1.35,
-                        ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            color: AppColors.error,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _statusMessage!,
+                              style: const TextStyle(
+                                color: AppColors.error,
+                                fontSize: 12,
+                                height: 1.35,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -571,13 +736,181 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   }
 }
 
+class _VideoSourceSelectorCard extends StatelessWidget {
+  const _VideoSourceSelectorCard({
+    required this.sources,
+    required this.selected,
+    required this.hasExternalCamera,
+    required this.onSelected,
+    required this.onRefresh,
+  });
+
+  final List<VideoSource> sources;
+  final VideoSource selected;
+  final bool hasExternalCamera;
+  final ValueChanged<VideoSource> onSelected;
+  final VoidCallback onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('video-source-selector'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'VIDEO SOURCE',
+                  style: TextStyle(
+                    color: AppColors.textSubtle,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+              if (hasExternalCamera)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Text(
+                    'USB Detected',
+                    style: TextStyle(
+                      color: AppColors.success,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 6),
+              InkWell(
+                key: const Key('refresh-video-sources-button'),
+                onTap: onRefresh,
+                borderRadius: BorderRadius.circular(8),
+                child: const Padding(
+                  padding: EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.refresh_rounded,
+                    size: 16,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (final source in sources) ...[
+            InkWell(
+              key: Key('video-source-${source.id}'),
+              onTap: () => onSelected(source),
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: selected.id == source.id
+                      ? AppColors.primarySoft
+                      : AppColors.surface,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: selected.id == source.id
+                        ? AppColors.primary
+                        : AppColors.border,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      source.isExternal
+                          ? Icons.usb_rounded
+                          : Icons.smartphone_rounded,
+                      size: 18,
+                      color: selected.id == source.id
+                          ? AppColors.primary
+                          : AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            source.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            source.isExternal
+                                ? 'External USB/OTG camera'
+                                : 'Built-in phone camera',
+                            style: const TextStyle(
+                              color: AppColors.textSubtle,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      selected.id == source.id
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_unchecked_rounded,
+                      size: 18,
+                      color: selected.id == source.id
+                          ? AppColors.primary
+                          : AppColors.textSubtle,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (!hasExternalCamera)
+            const Text(
+              'Plug in a USB/OTG camera to list it here automatically.',
+              style: TextStyle(
+                color: AppColors.textSubtle,
+                fontSize: 11,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LiveControlCard extends StatelessWidget {
   const _LiveControlCard({
     required this.telemetry,
+    required this.activeSourceName,
     required this.onStopPressed,
   });
 
   final GeoTelemetry? telemetry;
+  final String activeSourceName;
   final VoidCallback onStopPressed;
 
   static const Color _stopRed = Color(0xFFD14D4D);
@@ -585,10 +918,12 @@ class _LiveControlCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final speedText = telemetry != null ? '${telemetry!.speedKmh.round()}' : '--';
-    final accuracyText =
-        telemetry != null ? 'GPS ACCURACY ${telemetry!.formattedAccuracy}' : 'ACQUIRING GPS';
-    final coordsText =
-        telemetry != null ? telemetry!.formattedCoordinates : 'Waiting for satellite fix...';
+    final accuracyText = telemetry != null
+        ? 'GPS ACCURACY ${telemetry!.formattedAccuracy}'
+        : 'ACQUIRING GPS';
+    final coordsText = telemetry != null
+        ? telemetry!.formattedCoordinates
+        : 'Waiting for satellite fix...';
 
     return Container(
       width: double.infinity,
@@ -690,6 +1025,15 @@ class _LiveControlCard extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Source: $activeSourceName',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textSubtle,
+                        fontSize: 11,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -735,6 +1079,7 @@ class _LiveControlCard extends StatelessWidget {
 
 class _HudChip extends StatelessWidget {
   const _HudChip({
+    super.key,
     required this.icon,
     required this.label,
     required this.accent,

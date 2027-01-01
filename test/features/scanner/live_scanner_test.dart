@@ -9,6 +9,7 @@ import 'package:civiclens/features/scanner/data/hazard_detector.dart';
 import 'package:civiclens/features/scanner/data/location_telemetry_service.dart';
 import 'package:civiclens/features/scanner/data/scanner_permission_service.dart';
 import 'package:civiclens/features/scanner/models/hazard_models.dart';
+import 'package:civiclens/features/scanner/models/video_source.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,6 +30,7 @@ class _GrantedPermissionService implements ScannerPermissionService {
 }
 
 class _FakeCameraHandle implements CameraSessionHandle {
+  final _disconnectController = StreamController<String>.broadcast();
   bool streaming = false;
   bool disposed = false;
   void Function(RawFrameSample frame)? _onFrame;
@@ -44,6 +46,9 @@ class _FakeCameraHandle implements CameraSessionHandle {
 
   @override
   bool get isDisposed => disposed;
+
+  @override
+  Stream<String> get onUnexpectedDisconnect => _disconnectController.stream;
 
   @override
   Widget buildPreview() => const ColoredBox(
@@ -73,14 +78,15 @@ class _FakeCameraHandle implements CameraSessionHandle {
   Future<void> dispose() async {
     await stopFrameStream();
     disposed = true;
+    await _disconnectController.close();
   }
 }
 
-class _FakeCameraFactory implements CameraSessionFactory {
+class _FakeCameraFactory extends CameraSessionFactory {
   final List<_FakeCameraHandle> createdHandles = [];
 
   @override
-  Future<CameraSessionHandle> openPhoneCamera() async {
+  Future<CameraSessionHandle> openSource(VideoSource source) async {
     final handle = _FakeCameraHandle();
     createdHandles.add(handle);
     return handle;
