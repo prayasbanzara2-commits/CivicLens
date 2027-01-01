@@ -138,7 +138,7 @@ void main() {
     expect(find.text('Review & Enable Permissions'), findsOneWidget);
     expect(service.requestCallCount, 0);
 
-    await tester.tap(find.byKey(const Key('scanner-primary-button')));
+    await tester.tap(find.byKey(const Key('start-scan-button')));
     await tester.pumpAndSettle();
 
     // Explanation screen is shown first; OS prompt still has not fired yet.

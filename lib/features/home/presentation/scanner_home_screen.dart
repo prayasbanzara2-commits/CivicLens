@@ -1,19 +1,38 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../auth/models/app_user.dart';
+import '../../scanner/data/camera_session_adapter.dart';
+import '../../scanner/data/hazard_detector.dart';
+import '../../scanner/data/location_telemetry_service.dart';
 import '../../scanner/data/scanner_permission_service.dart';
+import '../../scanner/models/hazard_models.dart';
 import '../../scanner/presentation/permission_explanation_screen.dart';
+import '../../scanner/presentation/widgets/detection_overlay.dart';
+
+enum _ScanState {
+  idle,
+  starting,
+  scanning,
+}
 
 class ScannerHomeScreen extends StatefulWidget {
   const ScannerHomeScreen({
     super.key,
     required this.profile,
     this.permissionService,
+    this.cameraFactory,
+    this.locationService,
+    this.detector,
   });
 
   final AppUser profile;
   final ScannerPermissionService? permissionService;
+  final CameraSessionFactory? cameraFactory;
+  final LocationTelemetryService? locationService;
+  final OnDeviceHazardDetector? detector;
 
   @override
   State<ScannerHomeScreen> createState() => _ScannerHomeScreenState();
@@ -23,10 +42,28 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     with WidgetsBindingObserver {
   late final ScannerPermissionService _permissionService =
       widget.permissionService ?? DevicePermissionService();
+  late final CameraSessionFactory _cameraFactory =
+      widget.cameraFactory ?? DeviceCameraSessionFactory();
+  late final LocationTelemetryService _locationService =
+      widget.locationService ?? DeviceLocationTelemetryService();
+  late final OnDeviceHazardDetector _detector =
+      widget.detector ?? EdgeHazardDetector();
 
   ScannerPermissionSnapshot _permissions =
       const ScannerPermissionSnapshot.initial();
   bool _isCheckingPermissions = true;
+
+  _ScanState _scanState = _ScanState.idle;
+  CameraSessionHandle? _cameraSession;
+  StreamSubscription<GeoTelemetry>? _telemetrySub;
+  Timer? _elapsedTimer;
+
+  GeoTelemetry? _telemetry;
+  List<HazardDetection> _activeDetections = const [];
+  double _currentFps = 0;
+  Duration _elapsed = Duration.zero;
+  bool _isAnalyzingFrame = false;
+  String? _statusMessage;
 
   @override
   void initState() {
@@ -38,6 +75,8 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _releaseScanResources();
+    _detector.dispose();
     super.dispose();
   }
 
@@ -45,6 +84,11 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkPermissions();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (_scanState != _ScanState.idle) {
+        _stopScanning();
+      }
     }
   }
 
@@ -79,7 +123,10 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     return granted == true && _permissions.allGranted;
   }
 
-  Future<void> _handleStartPressed() async {
+  Future<void> _handleStartScan() async {
+    if (_scanState != _ScanState.idle) return;
+
+    final hadPermissionsBeforeTap = _permissions.allGranted;
     final ready = await _ensurePermissionsGranted();
     if (!mounted) return;
 
@@ -96,155 +143,630 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
       return;
     }
 
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Permissions ready. Live scanner is unlocked.'),
-        ),
+    // If the user just completed onboarding, let them mount the phone and tap
+    // Start Scan when ready rather than opening the camera unexpectedly.
+    if (!hadPermissionsBeforeTap) {
+      return;
+    }
+
+    setState(() {
+      _scanState = _ScanState.starting;
+      _statusMessage = null;
+      _activeDetections = const [];
+      _elapsed = Duration.zero;
+    });
+
+    try {
+      await _detector.initialize();
+      final session = await _cameraFactory.openPhoneCamera();
+
+      if (!mounted) {
+        await session.dispose();
+        return;
+      }
+
+      _cameraSession = session;
+      _startTelemetry();
+
+      await session.startFrameStream(_handleCameraFrame);
+
+      if (!mounted) {
+        await _releaseScanResources();
+        return;
+      }
+
+      _elapsedTimer?.cancel();
+      _elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() => _elapsed += const Duration(seconds: 1));
+      });
+
+      setState(() {
+        _scanState = _ScanState.scanning;
+        _currentFps = _detector.currentFps > 0 ? _detector.currentFps : 18.0;
+      });
+    } on CameraSessionException catch (e) {
+      await _releaseScanResources();
+      if (!mounted) return;
+      setState(() {
+        _scanState = _ScanState.idle;
+        _statusMessage = e.message;
+      });
+    } catch (_) {
+      await _releaseScanResources();
+      if (!mounted) return;
+      setState(() {
+        _scanState = _ScanState.idle;
+        _statusMessage = 'Could not start live scanning. Please try again.';
+      });
+    }
+  }
+
+  void _startTelemetry() {
+    _telemetrySub?.cancel();
+    _locationService.getCurrentLocation().then((initial) {
+      if (!mounted || initial == null || _scanState == _ScanState.idle) return;
+      setState(() => _telemetry = initial);
+    });
+
+    _telemetrySub = _locationService.watchTelemetry().listen((update) {
+      if (!mounted || _scanState == _ScanState.idle) return;
+      setState(() => _telemetry = update);
+    });
+  }
+
+  Future<void> _handleCameraFrame(RawFrameSample frame) async {
+    if (_isAnalyzingFrame || _scanState != _ScanState.scanning) {
+      return;
+    }
+
+    _isAnalyzingFrame = true;
+    try {
+      final result = await _detector.analyzeFrame(
+        frame,
+        location: _telemetry,
       );
+      if (!mounted || _scanState != _ScanState.scanning) return;
+
+      setState(() {
+        _activeDetections = result.detections;
+        _currentFps = result.fps;
+      });
+    } finally {
+      _isAnalyzingFrame = false;
+    }
+  }
+
+  Future<void> _stopScanning() async {
+    await _releaseScanResources();
+    if (!mounted) return;
+
+    setState(() {
+      _scanState = _ScanState.idle;
+      _activeDetections = const [];
+      _currentFps = 0;
+      _elapsed = Duration.zero;
+    });
+  }
+
+  Future<void> _releaseScanResources() async {
+    _elapsedTimer?.cancel();
+    _elapsedTimer = null;
+
+    await _telemetrySub?.cancel();
+    _telemetrySub = null;
+
+    final session = _cameraSession;
+    _cameraSession = null;
+    if (session != null) {
+      await session.dispose();
+    }
+
+    _detector.reset();
+  }
+
+  String _formatDuration(Duration d) {
+    final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_scanState == _ScanState.scanning && _cameraSession != null) {
+      return _buildLiveScannerView();
+    }
+    return _buildIdleView();
+  }
+
+  Widget _buildLiveScannerView() {
+    final telemetry = _telemetry;
+    final fpsLabel = _currentFps.round().clamp(1, 60);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          key: const Key('live-camera-preview'),
+          child: _cameraSession!.buildPreview(),
+        ),
+        Positioned.fill(
+          child: DetectionOverlay(detections: _activeDetections),
+        ),
+        // Subtle top and bottom scrims so HUD text stays legible over bright roads.
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 220,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AppColors.background.withValues(alpha: 0.85),
+                    AppColors.background.withValues(alpha: 0.0),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              children: [
+                _ScannerHeader(rewardPoints: widget.profile.rewardPoints),
+                const SizedBox(height: 12),
+                Container(
+                  key: const Key('detector-status-pill'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.background.withValues(alpha: 0.78),
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(
+                      color: AppColors.success.withValues(alpha: 0.55),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: AppColors.success,
+                          shape: BoxShape.circle,
+                        ),
+                        child: SizedBox(width: 8, height: 8),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'YOLOv8 Active · $fpsLabel FPS',
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(
+                        Icons.memory_rounded,
+                        size: 16,
+                        color: AppColors.success,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _HudChip(
+                      icon: Icons.videocam_outlined,
+                      label: 'REC ${_formatDuration(_elapsed)}',
+                      accent: AppColors.textPrimary,
+                    ),
+                    _HudChip(
+                      icon: Icons.my_location_rounded,
+                      label: telemetry != null ? 'GPS locked' : 'GPS acquiring',
+                      accent: telemetry != null
+                          ? AppColors.success
+                          : AppColors.primary,
+                    ),
+                  ],
+                ),
+                const Spacer(),
+                _LiveControlCard(
+                  telemetry: telemetry,
+                  onStopPressed: _stopScanning,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildIdleView() {
+    final isStarting = _scanState == _ScanState.starting;
+
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _ScannerHeader(rewardPoints: widget.profile.rewardPoints),
             const SizedBox(height: 20),
-            Expanded(
-              child: Center(
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(22),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AppColors.border),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: _permissions.allGranted
+                          ? AppColors.success.withValues(alpha: 0.14)
+                          : AppColors.primarySoft,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: _permissions.allGranted
+                            ? AppColors.success
+                            : AppColors.primary,
+                      ),
+                    ),
+                    child: Icon(
+                      _permissions.allGranted
+                          ? Icons.videocam_rounded
+                          : Icons.lock_outline_rounded,
+                      color: _permissions.allGranted
+                          ? AppColors.success
+                          : AppColors.primary,
+                      size: 28,
+                    ),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+                  const SizedBox(height: 16),
+                  Text(
+                    _permissions.allGranted
+                        ? 'Ready to scan the road'
+                        : 'Enable permissions to start scanning',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _permissions.allGranted
+                        ? 'Mount your phone facing the road and tap Start Scan to detect hazards hands-free.'
+                        : 'CivicLens needs both Camera and GPS location access before live scanning can begin.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 13,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
                     children: [
-                      Container(
-                        width: 58,
-                        height: 58,
-                        decoration: BoxDecoration(
-                          color: _permissions.allGranted
-                              ? AppColors.success.withValues(alpha: 0.14)
-                              : AppColors.primarySoft,
-                          borderRadius: BorderRadius.circular(15),
-                          border: Border.all(
-                            color: _permissions.allGranted
-                                ? AppColors.success
-                                : AppColors.primary,
-                          ),
-                        ),
-                        child: Icon(
-                          _permissions.allGranted
-                              ? Icons.videocam_rounded
-                              : Icons.lock_outline_rounded,
-                          color: _permissions.allGranted
-                              ? AppColors.success
-                              : AppColors.primary,
-                          size: 28,
+                      Expanded(
+                        child: _PermissionStatusChip(
+                          icon: Icons.videocam_outlined,
+                          label: 'Camera',
+                          granted: _permissions.camera.isGranted,
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      Text(
-                        _permissions.allGranted
-                            ? 'Ready to scan the road'
-                            : 'Enable permissions to start scanning',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _permissions.allGranted
-                            ? 'Camera and GPS location are active. You are ready to detect road hazards on-device.'
-                            : 'CivicLens needs both Camera and GPS location access before live scanning can begin.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 13,
-                          height: 1.45,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _PermissionStatusChip(
-                              icon: Icons.videocam_outlined,
-                              label: 'Camera',
-                              granted: _permissions.camera.isGranted,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _PermissionStatusChip(
-                              icon: Icons.my_location_rounded,
-                              label: 'Location GPS',
-                              granted: _permissions.location.isGranted,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 22),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 58,
-                        child: ElevatedButton.icon(
-                          key: const Key('scanner-primary-button'),
-                          onPressed: _isCheckingPermissions
-                              ? null
-                              : _handleStartPressed,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primary,
-                            foregroundColor: AppColors.onPrimary,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            textStyle: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          icon: Icon(
-                            _permissions.allGranted
-                                ? Icons.play_arrow_rounded
-                                : Icons.verified_user_outlined,
-                            size: 22,
-                          ),
-                          label: Text(
-                            _permissions.allGranted
-                                ? 'Start Scan'
-                                : 'Review & Enable Permissions',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'AI runs on-device. Only hazards are uploaded.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: AppColors.textSubtle,
-                          fontSize: 12,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _PermissionStatusChip(
+                          icon: Icons.my_location_rounded,
+                          label: 'Location GPS',
+                          granted: _permissions.location.isGranted,
                         ),
                       ),
                     ],
                   ),
-                ),
+                  if (_statusMessage != null) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.error.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: AppColors.error.withValues(alpha: 0.5),
+                        ),
+                      ),
+                      child: Text(
+                        _statusMessage!,
+                        style: const TextStyle(
+                          color: AppColors.error,
+                          fontSize: 12,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 60,
+                    child: ElevatedButton.icon(
+                      key: const Key('start-scan-button'),
+                      onPressed: (_isCheckingPermissions || isStarting)
+                          ? null
+                          : _handleStartScan,
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 60),
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: AppColors.onPrimary,
+                        disabledBackgroundColor:
+                            AppColors.primary.withValues(alpha: 0.45),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      icon: isStarting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: AppColors.onPrimary,
+                              ),
+                            )
+                          : Icon(
+                              _permissions.allGranted
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.verified_user_outlined,
+                              size: 24,
+                            ),
+                      label: Text(
+                        isStarting
+                            ? 'Starting Scanner...'
+                            : _permissions.allGranted
+                                ? 'Start Scan'
+                                : 'Review & Enable Permissions',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'AI runs on-device. Only hazards are uploaded.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: AppColors.textSubtle,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _LiveControlCard extends StatelessWidget {
+  const _LiveControlCard({
+    required this.telemetry,
+    required this.onStopPressed,
+  });
+
+  final GeoTelemetry? telemetry;
+  final VoidCallback onStopPressed;
+
+  static const Color _stopRed = Color(0xFFD14D4D);
+
+  @override
+  Widget build(BuildContext context) {
+    final speedText = telemetry != null ? '${telemetry!.speedKmh.round()}' : '--';
+    final accuracyText =
+        telemetry != null ? 'GPS ACCURACY ${telemetry!.formattedAccuracy}' : 'ACQUIRING GPS';
+    final coordsText =
+        telemetry != null ? telemetry!.formattedCoordinates : 'Waiting for satellite fix...';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.94),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'CURRENT SPEED',
+                      style: TextStyle(
+                        color: AppColors.textSubtle,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
+                      children: [
+                        Text(
+                          speedText,
+                          style: const TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 28,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Text(
+                          'km/h',
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 42,
+                color: AppColors.border,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                flex: 2,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.my_location_rounded,
+                          size: 12,
+                          color: telemetry != null
+                              ? AppColors.success
+                              : AppColors.primary,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            accuracyText,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: telemetry != null
+                                  ? AppColors.success
+                                  : AppColors.primary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      coordsText,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            height: 58,
+            child: ElevatedButton.icon(
+              key: const Key('stop-scan-button'),
+              onPressed: onStopPressed,
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 58),
+                backgroundColor: _stopRed,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              icon: const Icon(Icons.stop_rounded, size: 22),
+              label: const Text('Stop Scan'),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'AI runs on-device. Only hazards are uploaded.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: AppColors.textSubtle,
+              fontSize: 11,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HudChip extends StatelessWidget {
+  const _HudChip({
+    required this.icon,
+    required this.label,
+    required this.accent,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: AppColors.background.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: accent),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: accent,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -289,7 +811,7 @@ class _ScannerHeader extends StatelessWidget {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: AppColors.surface,
+            color: AppColors.surface.withValues(alpha: 0.9),
             borderRadius: BorderRadius.circular(22),
             border: Border.all(color: AppColors.border),
           ),
