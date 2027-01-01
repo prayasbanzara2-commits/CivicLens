@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>CivicLens uses your camera on-device to detect potholes and road hazards while you travel.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>CivicLens attaches your GPS coordinates to hazard reports so they are routed to the right local ward office.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
