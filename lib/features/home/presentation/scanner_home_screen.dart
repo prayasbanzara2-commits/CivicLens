@@ -6,12 +6,18 @@ import '../../../core/theme/app_colors.dart';
 import '../../auth/models/app_user.dart';
 import '../../scanner/data/camera_session_adapter.dart';
 import '../../scanner/data/hazard_detector.dart';
+import '../../scanner/data/hazard_report_repository.dart';
 import '../../scanner/data/location_telemetry_service.dart';
 import '../../scanner/data/scanner_permission_service.dart';
+import '../../scanner/data/snap_capture_adapter.dart';
 import '../../scanner/data/usb_camera_service.dart';
+import '../../scanner/data/video_footage_scanner.dart';
 import '../../scanner/models/hazard_models.dart';
+import '../../scanner/models/hazard_report_draft.dart';
 import '../../scanner/models/video_source.dart';
+import '../../scanner/presentation/hazard_dispatch_review_screen.dart';
 import '../../scanner/presentation/permission_explanation_screen.dart';
+import '../../scanner/presentation/snap_mode_screen.dart';
 import '../../scanner/presentation/video_upload_scan_screen.dart';
 import '../../scanner/presentation/widgets/detection_overlay.dart';
 
@@ -30,6 +36,8 @@ class ScannerHomeScreen extends StatefulWidget {
     this.locationService,
     this.detector,
     this.videoSourceService,
+    this.snapCaptureFactory,
+    this.reportRepository,
   });
 
   final AppUser profile;
@@ -38,6 +46,8 @@ class ScannerHomeScreen extends StatefulWidget {
   final LocationTelemetryService? locationService;
   final OnDeviceHazardDetector? detector;
   final VideoSourceService? videoSourceService;
+  final SnapCaptureFactory? snapCaptureFactory;
+  final HazardReportRepository? reportRepository;
 
   @override
   State<ScannerHomeScreen> createState() => _ScannerHomeScreenState();
@@ -386,6 +396,100 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
     _detector.reset();
   }
 
+  Future<void> _openSnapMode() async {
+    final ready = await _ensurePermissionsGranted();
+    if (!mounted) return;
+    if (!ready) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Camera and Location permissions are required to use Snap Mode.',
+            ),
+          ),
+        );
+      return;
+    }
+
+    final reportId = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => SnapModeScreen(
+          userId: widget.profile.uid,
+          snapCaptureFactory: widget.snapCaptureFactory,
+          locationService: _locationService,
+          reportRepository: widget.reportRepository,
+        ),
+      ),
+    );
+    if (!mounted || reportId == null || reportId.isEmpty) return;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Hazard report dispatched for local authority review.'),
+        ),
+      );
+  }
+
+  Future<void> _openDispatchReview(HazardReportDraft draft) async {
+    final reportId = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => HazardDispatchReviewScreen(
+          userId: widget.profile.uid,
+          initialDraft: draft,
+          reportRepository: widget.reportRepository,
+        ),
+      ),
+    );
+    if (!mounted || reportId == null || reportId.isEmpty) return;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Hazard report dispatched for local authority review.'),
+        ),
+      );
+  }
+
+  Future<void> _reviewLiveDetection(HazardDetection detection) async {
+    final mode = _selectedSource.isExternal
+        ? CaptureMode.externalUsb
+        : CaptureMode.liveScan;
+    await _stopScanning();
+    if (!mounted) return;
+
+    await _openDispatchReview(
+      HazardReportDraft(
+        selectedHazardType: detection.type,
+        suggestedHazardType: detection.type,
+        confidence: detection.confidence,
+        mediaType: CaptureMediaType.liveClip,
+        captureMode: mode,
+        capturedAt: detection.detectedAt,
+        location: detection.location ?? _telemetry,
+      ),
+    );
+  }
+
+  Future<void> _reviewUploadedVideoMatch(VideoHazardMatch match) async {
+    await _openDispatchReview(
+      HazardReportDraft(
+        selectedHazardType: match.detection.type,
+        suggestedHazardType: match.detection.type,
+        confidence: match.detection.confidence,
+        mediaType: CaptureMediaType.uploadedVideo,
+        captureMode: CaptureMode.uploadedVideo,
+        capturedAt: match.detection.detectedAt,
+        mediaPath: match.videoPath,
+        clipDuration: match.videoTimestamp,
+        location: match.detection.location ?? _telemetry,
+      ),
+    );
+  }
+
   String _formatDuration(Duration d) {
     final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
@@ -516,6 +620,36 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   ],
                 ),
                 const Spacer(),
+                if (_activeDetections.isNotEmpty) ...[
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: ElevatedButton.icon(
+                      key: const Key('live-review-dispatch-button'),
+                      onPressed: () =>
+                          _reviewLiveDetection(_activeDetections.first),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: AppColors.onPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                      ),
+                      icon: const Icon(Icons.fact_check_outlined, size: 17),
+                      label: Text(
+                        'Review ${_activeDetections.first.type.shortLabel}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 _LiveControlCard(
                   telemetry: telemetry,
                   activeSourceName: _selectedSource.name,
@@ -732,6 +866,14 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
             ),
             const SizedBox(height: 14),
             _SecondaryModeCard(
+              key: const Key('snap-mode-entry-card'),
+              icon: Icons.photo_camera_outlined,
+              title: 'Snap Mode (Pedestrian)',
+              subtitle: 'Take a quick photo or short video clip with GPS attached.',
+              onTap: _openSnapMode,
+            ),
+            const SizedBox(height: 10),
+            _SecondaryModeCard(
               key: const Key('upload-video-entry-card'),
               icon: Icons.video_library_outlined,
               title: 'Upload Dashcam / GoPro Footage',
@@ -741,6 +883,7 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   MaterialPageRoute(
                     builder: (_) => VideoUploadScanScreen(
                       locationService: _locationService,
+                      onReviewMatch: _reviewUploadedVideoMatch,
                     ),
                   ),
                 );
