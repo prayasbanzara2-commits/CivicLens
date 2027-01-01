@@ -12,6 +12,7 @@ import '../../scanner/data/usb_camera_service.dart';
 import '../../scanner/models/hazard_models.dart';
 import '../../scanner/models/video_source.dart';
 import '../../scanner/presentation/permission_explanation_screen.dart';
+import '../../scanner/presentation/video_upload_scan_screen.dart';
 import '../../scanner/presentation/widgets/detection_overlay.dart';
 
 enum _ScanState {
@@ -728,6 +729,95 @@ class _ScannerHomeScreenState extends State<ScannerHomeScreen>
                   ),
                 ],
               ),
+            ),
+            const SizedBox(height: 14),
+            _SecondaryModeCard(
+              key: const Key('upload-video-entry-card'),
+              icon: Icons.video_library_outlined,
+              title: 'Upload Dashcam / GoPro Footage',
+              subtitle: 'Scan MP4 or MOV recordings from your gallery or storage.',
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => VideoUploadScanScreen(
+                      locationService: _locationService,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SecondaryModeCard extends StatelessWidget {
+  const _SecondaryModeCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: AppColors.surfaceRaised,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: AppColors.primary, size: 22),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(
+              Icons.chevron_right_rounded,
+              color: AppColors.textMuted,
             ),
           ],
         ),

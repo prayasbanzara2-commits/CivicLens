@@ -30,6 +30,8 @@
 	<string>CivicLens uses your camera on-device to detect potholes and road hazards while you travel.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>CivicLens attaches your GPS coordinates to hazard reports so they are routed to the right local ward office.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CivicLens reads MP4 and MOV dashcam videos you select from your library to scan for road hazards on-device.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
